@@ -10,13 +10,15 @@ The Manager drives a closed-source browser binary that runs without Chromium's s
 
 - Never publish a port without the loopback address: no `-p 8080:8080`, no `-p 9222:9222`, no `0.0.0.0`.
 - Keep the `127.0.0.1:` prefix on the `ports:` entry. If 8080 is taken, change the host port with `MANAGER_PORT` in `.env`.
-- Do not expose the Manager beyond this machine by another route, such as a tunnel or a reverse proxy.
+- When it runs on a server, reach it through an SSH tunnel (`ssh -L 8080:127.0.0.1:8080 user@server`). Do not change the binding to make it reachable.
+- Do not expose the Manager beyond the machine by any other route, such as a public tunnel or a reverse proxy.
 
 ## 2. Mount nothing from the host
 
 - State lives in the named volumes `manager-data` and `browser-cache`. Do not replace them with host paths.
 - Never mount the home directory or anything under it, and never mount the Docker socket.
-- Never use `--privileged`, and do not remove the hardening in the compose file: the unprivileged `user`, `cap_drop`, `read_only`, `security_opt`, and the `egress-firewall` service the Manager's network runs through.
+- Never use `--privileged`, and do not remove the hardening in the compose file: the unprivileged `user`, `cap_drop`, `read_only`, `security_opt`, the `host-addresses` helper, and the `egress-firewall` service the Manager's network runs through.
+- Do not add a `restart:` policy. After a daemon restart Docker would start the container without waiting for the firewall. Start the stack with `docker compose up -d`, from a systemd unit if it should come up at boot.
 - The one exception is the read-only Windows fonts folder described in the README, and only when the user asks for it.
 
 ## 3. Always set AUTH_TOKEN
