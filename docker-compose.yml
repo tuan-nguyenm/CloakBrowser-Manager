@@ -90,6 +90,8 @@ services:
       - AUTH_TOKEN=${AUTH_TOKEN:?Set AUTH_TOKEN in .env first, for example with `openssl rand -hex 32`}
       - CLOAKBROWSER_LICENSE_KEY=${CLOAKBROWSER_LICENSE_KEY:-}
       - CLOAKBROWSER_RELEASE_CHANNEL=${CLOAKBROWSER_RELEASE_CHANNEL:-stable}
+      # false = keep the build already in browser-cache and skip update checks.
+      - CLOAKBROWSER_AUTO_UPDATE=${CLOAKBROWSER_AUTO_UPDATE:-}
       # Per-profile file limits; unset means the built-in defaults apply.
       - ARTIFACT_MAX_BYTES=${ARTIFACT_MAX_BYTES:-}
       - ARTIFACT_MAX_COUNT=${ARTIFACT_MAX_COUNT:-}
