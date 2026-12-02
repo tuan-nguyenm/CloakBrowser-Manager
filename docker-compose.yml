@@ -3,12 +3,16 @@
 #   cp .env.example .env        # set AUTH_TOKEN: the stack will not start without it
 #   docker compose up --build   # then open http://localhost:8080
 #
+# On a server, reach it through an SSH tunnel instead of changing the port
+# binding:  ssh -L 8080:127.0.0.1:8080 user@server
+#
 # The Manager drives an unsandboxed browser built from a closed-source binary,
 # so this file treats the container as possibly hostile and limits what it can
 # touch:
 #
 #   network     All traffic leaves through the egress-firewall sidecar. The
-#               public internet is reachable. The Docker host, other containers,
+#               public internet is reachable. The Docker host (its public
+#               address included), cloud metadata, other containers,
 #               the LAN and private or VPN address space are not. EGRESS_ALLOW
 #               opens single exceptions, for example a proxy on your LAN.
 #   privileges  Unprivileged user, no capabilities, no privilege escalation,
@@ -28,6 +32,22 @@ x-sidecar-image: &sidecar-image
   build: ./docker/egress-firewall
 
 services:
+  # One-shot: records the Docker host's own IPv4 addresses so the firewall can
+  # block them too. A server's public address is in no private range, yet
+  # services listening on it are local to the host. This is the only container
+  # here that uses the host's network namespace; it opens no connections.
+  host-addresses:
+    <<: *sidecar-image
+    network_mode: host
+    entrypoint: ["/usr/local/bin/host-addresses"]
+    environment:
+      HOST_ADDRESSES_FILE: /run/host-addresses/ipv4
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    volumes:
+      - host-addresses:/run/host-addresses
+
   # Owns the network namespace the Manager runs in and filters what leaves it.
   # Published ports belong here because the namespace does.
   egress-firewall:
@@ -39,6 +59,12 @@ services:
     environment:
       INGRESS_TCP_PORTS: "8080"
       EGRESS_ALLOW: ${EGRESS_ALLOW:-}
+      HOST_ADDRESSES_FILE: /run/host-addresses/ipv4
+    volumes:
+      - host-addresses:/run/host-addresses:ro
+    depends_on:
+      host-addresses:
+        condition: service_completed_successfully
     # Public resolvers, so names that only exist on your internal DNS do not
     # resolve inside the container. The Manager shares this resolver config.
     dns:
@@ -75,6 +101,9 @@ services:
 
   manager:
     build: .
+    # No restart policy on purpose: after a daemon restart Docker would start
+    # this container without waiting for the firewall's health check. Start the
+    # stack with `docker compose up -d` (at boot, from a systemd unit).
     init: true
     user: "10001:10001"
     network_mode: "service:egress-firewall"
@@ -119,3 +148,4 @@ services:
 volumes:
   manager-data:
   browser-cache:
+  host-addresses:
