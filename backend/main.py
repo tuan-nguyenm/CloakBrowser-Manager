@@ -28,7 +28,6 @@ from urllib.parse import unquote_to_bytes, urlparse
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
 import starlette.requests
 from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -51,6 +50,7 @@ from .browser_manager import (
     license_error_detail,
     test_proxy,
 )
+from .frontend_static import mount_frontend
 from .models import (
     ArtifactResponse,
     ClipboardRequest,
@@ -1895,14 +1895,4 @@ async def cdp_page_proxy(websocket: WebSocket, profile_id: str, path: str):
 
 # Serve React build. Must be AFTER API routes so /api/* isn't caught by the SPA.
 if FRONTEND_DIR.exists():
-    app.mount("/assets", StaticFiles(directory=FRONTEND_DIR / "assets"), name="assets")
-
-    @app.get("/{full_path:path}")
-    async def serve_spa(full_path: str):
-        """Serve React SPA — all non-API routes return index.html."""
-        if full_path.startswith("api/"):
-            raise HTTPException(status_code=404, detail="Not found")
-        file_path = FRONTEND_DIR / full_path
-        if full_path and file_path.exists() and file_path.is_file():
-            return FileResponse(file_path)
-        return FileResponse(FRONTEND_DIR / "index.html")
+    mount_frontend(app, FRONTEND_DIR)
