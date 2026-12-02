@@ -1,13 +1,93 @@
+# Hardened Docker setup for CloakBrowser Manager.
+#
+#   cp .env.example .env        # set AUTH_TOKEN: the stack will not start without it
+#   docker compose up --build   # then open http://localhost:8080
+#
+# The Manager drives an unsandboxed browser built from a closed-source binary,
+# so this file treats the container as possibly hostile and limits what it can
+# touch:
+#
+#   network     All traffic leaves through the egress-firewall sidecar. The
+#               public internet is reachable. The Docker host, other containers,
+#               the LAN and private or VPN address space are not. EGRESS_ALLOW
+#               opens single exceptions, for example a proxy on your LAN.
+#   privileges  Unprivileged user, no capabilities, no privilege escalation,
+#               read-only root filesystem, bounded memory and process count.
+#   files       Nothing from the host is mounted. State lives in two named
+#               volumes: profiles and settings in manager-data, the downloaded
+#               browser in browser-cache.
+#   access      Published on 127.0.0.1 only, and AUTH_TOKEN is mandatory because
+#               the API can launch a browser with arbitrary flags.
+#
+# It does not protect what you do inside the browser: logins, cookies and proxy
+# credentials are all visible to it, and with public internet access anything it
+# can see can still be sent out.
+
+x-sidecar-image: &sidecar-image
+  image: cloakbrowser-egress-firewall:local
+  build: ./docker/egress-firewall
+
 services:
+  # Owns the network namespace the Manager runs in and filters what leaves it.
+  # Published ports belong here because the namespace does.
+  egress-firewall:
+    <<: *sidecar-image
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    environment:
+      INGRESS_TCP_PORTS: "8080"
+      EGRESS_ALLOW: ${EGRESS_ALLOW:-}
+    # Public resolvers, so names that only exist on your internal DNS do not
+    # resolve inside the container. The Manager shares this resolver config.
+    dns:
+      - ${EGRESS_DNS_1:-1.1.1.1}
+      - ${EGRESS_DNS_2:-9.9.9.9}
+    ports:
+      - "127.0.0.1:${MANAGER_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "nft", "list", "table", "inet", "egress_firewall"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
+
+  # One-shot: hands the named volumes to the unprivileged user the Manager runs
+  # as. Docker creates them owned by root.
+  volume-init:
+    <<: *sidecar-image
+    network_mode: none
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for dir in /data /home/manager/.cloakbrowser; do
+          [ "$$(stat -c %u:%g "$$dir")" = "10001:10001" ] || chown -R 10001:10001 "$$dir"
+        done
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_READ_SEARCH]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    volumes:
+      - manager-data:/data
+      - browser-cache:/home/manager/.cloakbrowser
+
   manager:
     build: .
-    ports:
-      - "127.0.0.1:8080:8080"
-    volumes:
-      - ~/.cloakbrowser-manager:/data
+    init: true
+    user: "10001:10001"
+    network_mode: "service:egress-firewall"
+    depends_on:
+      egress-firewall:
+        condition: service_healthy
+        restart: true
+      volume-init:
+        condition: service_completed_successfully
     environment:
+      - HOME=/home/manager
       # Values come from the manager-root .env (compose reads it automatically).
-      - AUTH_TOKEN=${AUTH_TOKEN:-}
+      - AUTH_TOKEN=${AUTH_TOKEN:?Set AUTH_TOKEN in .env first, for example with `openssl rand -hex 32`}
       - CLOAKBROWSER_LICENSE_KEY=${CLOAKBROWSER_LICENSE_KEY:-}
       - CLOAKBROWSER_RELEASE_CHANNEL=${CLOAKBROWSER_RELEASE_CHANNEL:-stable}
       # Per-profile file limits; unset means the built-in defaults apply.
@@ -15,3 +95,25 @@ services:
       - ARTIFACT_MAX_COUNT=${ARTIFACT_MAX_COUNT:-}
       - ARTIFACT_MAX_TOTAL_BYTES=${ARTIFACT_MAX_TOTAL_BYTES:-}
       - SIDEBAR_WIDTH=${SIDEBAR_WIDTH:-16rem}
+    volumes:
+      - manager-data:/data
+      # The browser binary has to live on a volume: tmpfs mounts are noexec.
+      - browser-cache:/home/manager/.cloakbrowser
+      # Optional: Windows fonts copied from a real Windows machine (see README).
+      # - /path/to/windows-fonts:/usr/share/fonts/windows:ro
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=1g
+      # X servers only create this directory as root; without it they fall back to
+      # an abstract socket and log an error.
+      - /tmp/.X11-unix:mode=1777
+      - /home/manager:uid=10001,gid=10001,mode=0700,size=512m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 4096
+    mem_limit: ${MANAGER_MEM_LIMIT:-4g}
+    shm_size: 1gb
+
+volumes:
+  manager-data:
+  browser-cache:
